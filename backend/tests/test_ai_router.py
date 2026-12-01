@@ -14,7 +14,6 @@ from app.ai.contracts import (
     PreparedAIRequest,
     ProviderHealth,
     ProviderId,
-    ProviderMode,
     ProviderOutput,
 )
 from app.ai.errors import AIProviderError, AIUnavailableError
@@ -25,10 +24,10 @@ from app.main import create_app
 
 @pytest.fixture(autouse=True)
 def reset_ai_env(monkeypatch):
-    monkeypatch.delenv("AI_PROVIDER_MODE", raising=False)
-    monkeypatch.delenv("AI_PRIMARY_PROVIDER", raising=False)
-    monkeypatch.delenv("AI_PRIMARY_MODEL", raising=False)
-    monkeypatch.delenv("AI_FALLBACK_MODEL", raising=False)
+    monkeypatch.delenv("AI_BASE_URL", raising=False)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+    monkeypatch.delenv("AI_CHAT_MODEL", raising=False)
+    monkeypatch.delenv("AI_DIET_MODEL", raising=False)
 
 
 def run(coroutine):
@@ -51,11 +50,11 @@ class AnswerPayload(BaseModel):
 
 
 class FakeProvider:
-    def __init__(self, provider_id: ProviderId, outcomes: list[object]) -> None:
-        self.provider_id = provider_id
+    def __init__(self, outcomes: list[object]) -> None:
+        self.provider_id = ProviderId.BIFROST
         self.outcomes = outcomes
         self.calls: list[tuple[PreparedAIRequest, str]] = []
-        self.configured_model = f"{provider_id.value}-test-model"
+        self.configured_model = "groq/openai/gpt-oss-120b"
 
     def missing_configuration(self) -> tuple[str, ...]:
         return ()
@@ -71,167 +70,106 @@ class FakeProvider:
         return ProviderOutput(str(outcome), input_tokens=12, output_tokens=4)
 
     async def health_check(self, model: str | None) -> ProviderHealth:
-        return ProviderHealth(self.provider_id, "healthy", model, None)
+        return ProviderHealth(self.provider_id, "healthy", model, "openai_chat_completions")
 
 
 class UnconfiguredFakeProvider(FakeProvider):
     def missing_configuration(self) -> tuple[str, ...]:
-        return ("base_url", "api_key", "model")
+        return ("ai_base_url", "ai_api_key")
 
 
-def make_request(response_model: type[BaseModel] | None = None) -> AIRequest:
+def make_request(
+    response_model: type[BaseModel] | None = None,
+    task_type: AITaskType = AITaskType.CHAT,
+    model_preference: str | None = None,
+) -> AIRequest:
     return AIRequest(
-        task_type=AITaskType.CHAT,
+        task_type=task_type,
         messages=(AIMessage(MessageRole.USER, "Help me plan."),),
         response_model=response_model,
+        model_preference=model_preference,
     )
 
 
-def test_primary_success_does_not_call_fallback() -> None:
-    primary = FakeProvider(ProviderId.OMNIROUTE, ['{"answer":"ready"}'])
-    fallback = FakeProvider(ProviderId.GROQ, ['{"answer":"backup"}'])
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
+def test_chat_uses_ai_chat_model_and_parses_structured_output() -> None:
+    provider = FakeProvider(['{"answer":"ready"}'])
+    settings = AISettings(
+        _env_file=None,
+        ai_chat_model="groq/openai/gpt-oss-120b",
+        ai_diet_model="gemini/gemini-3.8-flash",
+    )
+    router = AIProviderRouter(settings, provider)
 
-    result = run(router.generate(make_request(AnswerPayload)))
+    result = run(router.generate(make_request(AnswerPayload, task_type=AITaskType.CHAT)))
 
-    assert result.provider is ProviderId.OMNIROUTE
+    assert result.provider is ProviderId.BIFROST
+    assert result.model == "groq/openai/gpt-oss-120b"
     assert result.fallback_used is False
     assert result.structured == AnswerPayload(answer="ready")
-    assert len(primary.calls) == 1
-    assert fallback.calls == []
+    assert len(provider.calls) == 1
 
 
-@pytest.mark.parametrize("error_type", [AIErrorType.TIMEOUT, AIErrorType.NETWORK_ERROR])
-def test_primary_failure_falls_back_once_with_same_request(error_type: AIErrorType) -> None:
-    primary = FakeProvider(
-        ProviderId.OMNIROUTE,
-        [AIProviderError(ProviderId.OMNIROUTE, error_type, "unavailable", fallback_eligible=True)],
+def test_lightweight_tasks_use_ai_diet_model() -> None:
+    provider = FakeProvider(['{"answer":"fast"}'])
+    settings = AISettings(
+        _env_file=None,
+        ai_chat_model="groq/openai/gpt-oss-120b",
+        ai_diet_model="gemini/gemini-3.8-flash",
     )
-    fallback = FakeProvider(ProviderId.GROQ, ['{"answer":"backup"}'])
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
-    request = make_request(AnswerPayload)
+    router = AIProviderRouter(settings, provider)
 
-    result = run(router.generate(request))
+    result = run(router.generate(make_request(AnswerPayload, task_type=AITaskType.PROFILE_EXTRACTION)))
 
-    assert result.provider is ProviderId.GROQ
-    assert result.fallback_used is True
-    assert primary.calls[0][0] == fallback.calls[0][0]
-    assert len(primary.calls) == len(fallback.calls) == 1
+    assert result.model == "gemini/gemini-3.8-flash"
+    assert provider.calls[0][1] == "gemini/gemini-3.8-flash"
 
 
-def test_groq_can_be_selected_without_calling_primary() -> None:
-    primary = FakeProvider(ProviderId.OMNIROUTE, ['should not run'])
-    groq = FakeProvider(ProviderId.GROQ, ['groq response'])
-    settings = AISettings(ai_provider_mode=ProviderMode.GROQ)
-    router = AIProviderRouter(settings, {primary.provider_id: primary, groq.provider_id: groq})
-
-    result = run(router.generate(make_request()))
-
-    assert result.provider is ProviderId.GROQ
-    assert primary.calls == []
-    assert len(groq.calls) == 1
-
-
-def test_forced_primary_mode_does_not_fallback() -> None:
-    primary = FakeProvider(
-        ProviderId.OMNIROUTE,
-        [AIProviderError(ProviderId.OMNIROUTE, AIErrorType.TIMEOUT, "timeout", fallback_eligible=True)],
-    )
-    fallback = FakeProvider(ProviderId.GROQ, ["unused"])
-    settings = AISettings(ai_provider_mode=ProviderMode.OMNIROUTE)
-    router = AIProviderRouter(settings, {primary.provider_id: primary, fallback.provider_id: fallback})
-
-    with pytest.raises(AIUnavailableError):
-        run(router.generate(make_request()))
-
-    assert len(primary.calls) == 1
-    assert fallback.calls == []
-
-
-def test_both_providers_unavailable_stop_after_two_attempts() -> None:
-    primary = FakeProvider(
-        ProviderId.OMNIROUTE,
-        [AIProviderError(ProviderId.OMNIROUTE, AIErrorType.NETWORK_ERROR, "offline", fallback_eligible=True)],
-    )
-    fallback = FakeProvider(
-        ProviderId.GROQ,
-        [AIProviderError(ProviderId.GROQ, AIErrorType.NETWORK_ERROR, "offline", fallback_eligible=True)],
-    )
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
+def test_unconfigured_provider_returns_controlled_error_without_calls() -> None:
+    provider = UnconfiguredFakeProvider(["must not be returned"])
+    router = AIProviderRouter(AISettings(_env_file=None), provider)
 
     with pytest.raises(AIUnavailableError) as raised:
         run(router.generate(make_request()))
 
-    assert len(raised.value.errors) == 2
-    assert len(primary.calls) == len(fallback.calls) == 1
-    assert str(raised.value) == "AI is temporarily unavailable."
+    assert raised.value.is_configuration_error is True
+    assert raised.value.errors[0].error_type is AIErrorType.NOT_CONFIGURED
+    assert provider.calls == []
 
 
-def test_unconfigured_providers_return_controlled_error_without_calls() -> None:
-    primary = UnconfiguredFakeProvider(ProviderId.OMNIROUTE, ["must not be returned"])
-    fallback = UnconfiguredFakeProvider(ProviderId.GROQ, ["must not be returned"])
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
-
-    with pytest.raises(AIUnavailableError) as raised:
-        run(router.generate(make_request()))
-
-    assert str(raised.value) == "AI is temporarily unavailable."
-    assert [error.error_type for error in raised.value.errors] == [
-        AIErrorType.NOT_CONFIGURED,
-        AIErrorType.NOT_CONFIGURED,
-    ]
-    assert primary.calls == fallback.calls == []
-
-
-def test_invalid_structured_primary_uses_fallback_and_validates() -> None:
-    primary = FakeProvider(ProviderId.OMNIROUTE, ['{"answer":4}'])
-    fallback = FakeProvider(ProviderId.GROQ, ['{"answer":"valid"}'])
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
-
-    result = run(router.generate(make_request(AnswerPayload)))
-
-    assert result.fallback_used is True
-    assert result.structured == AnswerPayload(answer="valid")
-
-
-def test_invalid_structured_response_from_both_providers_is_rejected() -> None:
-    primary = FakeProvider(ProviderId.OMNIROUTE, ['{"answer":4}'])
-    fallback = FakeProvider(ProviderId.GROQ, ["not json"])
-    router = AIProviderRouter(AISettings(), {primary.provider_id: primary, fallback.provider_id: fallback})
+def test_invalid_structured_response_is_rejected() -> None:
+    provider = FakeProvider(['{"answer":4}'])
+    router = AIProviderRouter(AISettings(_env_file=None), provider)
 
     with pytest.raises(AIUnavailableError) as raised:
         run(router.generate(make_request(AnswerPayload)))
 
-    assert [error.error_type for error in raised.value.errors] == [
-        AIErrorType.INVALID_RESPONSE,
-        AIErrorType.INVALID_RESPONSE,
-    ]
+    assert raised.value.errors[0].error_type is AIErrorType.INVALID_RESPONSE
 
 
 def test_authentication_failure_is_normalized_and_does_not_leak_secret() -> None:
-    secret = "private-test-key"
+    secret = "sk-bifrost-secret"
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/v1/chat/completions")
         return httpx.Response(401, json={"error": "invalid_key", "echo": secret})
 
     provider = HttpAIProvider(
-        ProviderId.OMNIROUTE,
-        "https://gateway.invalid",
+        ProviderId.BIFROST,
+        "https://bifrost.invalid",
         secret,
-        "test-model",
+        "groq/openai/gpt-oss-120b",
         1,
         transport=httpx.MockTransport(respond),
     )
 
     with pytest.raises(AIProviderError) as raised:
-        run(provider.generate(AIProviderRouter._prepare(make_request()), "test-model"))
+        run(provider.generate(AIProviderRouter._prepare(make_request()), "groq/openai/gpt-oss-120b"))
 
     assert raised.value.error_type is AIErrorType.AUTH_ERROR
     assert secret not in str(raised.value)
 
 
-def test_omniroute_adapter_posts_openai_compatible_request() -> None:
+def test_bifrost_adapter_posts_openai_compatible_request() -> None:
     captured: dict[str, object] = {}
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -241,113 +179,59 @@ def test_omniroute_adapter_posts_openai_compatible_request() -> None:
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": "primary response"}}],
+                "choices": [{"message": {"content": "bifrost response"}}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 3},
             },
         )
 
     provider = HttpAIProvider(
-        ProviderId.OMNIROUTE,
-        "https://omni.invalid",
-        "private-test-key",
-        "omni-model",
+        ProviderId.BIFROST,
+        "https://bifrost.invalid",
+        "sk-bifrost",
+        "groq/openai/gpt-oss-120b",
         1,
         transport=httpx.MockTransport(respond),
     )
 
-    output = run(provider.generate(AIProviderRouter._prepare(make_request()), "omni-model"))
+    output = run(
+        provider.generate(AIProviderRouter._prepare(make_request()), "groq/openai/gpt-oss-120b")
+    )
 
     assert captured["path"] == "/v1/chat/completions"
-    assert captured["authorization"] == "Bearer private-test-key"
-    assert captured["body"]["model"] == "omni-model"
-    assert output.text == "primary response"
+    assert captured["authorization"] == "Bearer sk-bifrost"
+    assert captured["body"]["model"] == "groq/openai/gpt-oss-120b"
+    assert output.text == "bifrost response"
     assert output.input_tokens == 10
     assert output.output_tokens == 3
 
 
-def test_groq_adapter_posts_openai_compatible_request() -> None:
-    captured: dict[str, object] = {}
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        captured["path"] = request.url.path
-        captured["authorization"] = request.headers.get("Authorization")
-        captured["body"] = httpx.Response(200, content=request.content).json()
-        return httpx.Response(
-            200,
-            json={
-                "choices": [{"message": {"content": "groq response"}}],
-                "usage": {"prompt_tokens": 15, "completion_tokens": 5},
-            },
-        )
+def test_health_check_rejects_html_non_json_endpoint() -> None:
+    def html_homepage(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<!DOCTYPE html><html>Render</html>")
 
     provider = HttpAIProvider(
-        ProviderId.GROQ,
-        "https://api.groq.com/openai/v1",
-        "private-test-key",
-        "openai/gpt-oss-20b",
-        1,
-        transport=httpx.MockTransport(respond),
+        ProviderId.BIFROST,
+        "https://onrender.com",
+        "sk-bifrost",
+        "groq/openai/gpt-oss-120b",
+        5,
+        transport=httpx.MockTransport(html_homepage),
     )
 
-    output = run(provider.generate(AIProviderRouter._prepare(make_request()), "openai/gpt-oss-20b"))
-
-    # Groq's OpenAI-compatible API is at /openai/v1/...
-    assert captured["path"] == "/openai/v1/chat/completions"
-    assert captured["authorization"] == "Bearer private-test-key"
-    assert captured["body"]["model"] == "openai/gpt-oss-20b"
-    assert output.text == "groq response"
-    assert output.input_tokens == 15
-    assert output.output_tokens == 5
+    health = run(provider.health_check("groq/openai/gpt-oss-120b"))
+    assert health.status == "unavailable"
+    assert health.error_type is AIErrorType.INVALID_RESPONSE
 
 
-def test_invalid_provider_base_url_is_rejected_at_configuration() -> None:
+def test_invalid_ai_base_url_is_rejected_at_configuration() -> None:
     with pytest.raises(ValueError, match=r"absolute HTTP\(S\) URL"):
-        AISettings(omniroute_base_url="not-a-url")
-    with pytest.raises(ValueError, match=r"absolute HTTP\(S\) URL"):
-        AISettings(groq_base_url="not-a-url")
-
-
-def test_primary_auth_failure_uses_fallback_provider() -> None:
-    def unauthorized(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/chat/completions"
-        return httpx.Response(401, json={"error": "invalid_key"})
-
-    primary = HttpAIProvider(
-        ProviderId.OMNIROUTE,
-        "https://omni.invalid",
-        "private-test-key",
-        "omni-model",
-        1,
-        transport=httpx.MockTransport(unauthorized),
-    )
-    fallback = FakeProvider(ProviderId.GROQ, ["fallback response"])
-    settings = AISettings()
-    router = AIProviderRouter(settings, {ProviderId.OMNIROUTE: primary, ProviderId.GROQ: fallback})
-
-    result = run(router.generate(make_request()))
-
-    assert result.provider is ProviderId.GROQ
-    assert result.fallback_used is True
-    assert len(fallback.calls) == 1
-
-
-def test_task_model_override_is_selected_without_hardcoding_ids() -> None:
-    primary = FakeProvider(ProviderId.OMNIROUTE, ["ok"])
-    primary.configured_model = None
-    fallback = FakeProvider(ProviderId.GROQ, ["unused"])
-    settings = AISettings(ai_task_models={"CHAT": {"omniroute": "configured-chat-model"}})
-    router = AIProviderRouter(settings, {primary.provider_id: primary, fallback.provider_id: fallback})
-
-    result = run(router.generate(make_request()))
-
-    assert result.model == "configured-chat-model"
+        AISettings(_env_file=None, ai_base_url="not-a-url")
 
 
 def test_provider_diagnostics_report_missing_configuration_without_secrets() -> None:
-    secret = "private-test-key"
+    secret = "sk-bifrost-secret"
     response = get_response(
-        create_app(AISettings(_env_file=None, omniroute_api_key=secret, groq_api_key="")),
-
+        create_app(AISettings(_env_file=None, ai_base_url=None, ai_api_key=secret)),
         "/api/v1/ai/providers",
     )
 
@@ -355,6 +239,22 @@ def test_provider_diagnostics_report_missing_configuration_without_secrets() -> 
     assert secret not in response.text
     assert '"api_key":' not in response.text
     assert "not_configured" in response.text
+
+
+def test_models_endpoint_exposes_chat_and_diet_models() -> None:
+    response = get_response(
+        create_app(
+            AISettings(
+                _env_file=None,
+                ai_chat_model="groq/openai/gpt-oss-120b",
+                ai_diet_model="gemini/gemini-3.8-flash",
+            )
+        ),
+        "/api/v1/models",
+    )
+    assert response.status_code == 200
+    ids = [m["id"] for m in response.json()["data"]]
+    assert ids == ["groq/openai/gpt-oss-120b", "gemini/gemini-3.8-flash"]
 
 
 def test_provider_diagnostics_are_hidden_outside_development() -> None:

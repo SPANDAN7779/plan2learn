@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Clock, Flame, Brain, Calendar } from 'lucide-react';
+import { Clock, Flame, Target, Calendar } from 'lucide-react';
 import MetricCard from './MetricCard';
 import { PlanItem, UserProfile } from '@/types';
 
@@ -24,7 +24,6 @@ export default function KpiGrid({
   streakCount,
   retentionPercent = 0,
 }: KpiGridProps) {
-  // Format minutes into clean "Xh Ym"
   const formatHoursMinutes = (mins: number) => {
     const h = Math.floor(mins / 60);
     const m = mins % 60;
@@ -40,62 +39,86 @@ export default function KpiGrid({
       ? Math.round((completedMinutes / totalPlannedMinutes) * 100)
       : 0;
 
+  const completedTasks = schedule.filter((t) => t.completed).length;
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 xl:gap-5">
-      {/* 1. Today's Hours */}
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 xl:gap-4">
+      {/* 1. Today's Focus */}
       <MetricCard
-        label="Today's Study"
+        label="Focus Today"
         value={studyTimeFormatted}
         highlightText={totalPlannedMinutes > 0 ? `/ ${formatHoursMinutes(totalPlannedMinutes)}` : undefined}
-        context={totalPlannedMinutes > 0 ? `${studyProgress}% of daily target` : 'No study planned today'}
+        context={
+          totalPlannedMinutes > 0
+            ? `${completedTasks}/${schedule.length} sessions · ${studyProgress}%`
+            : 'No sessions scheduled today'
+        }
         progress={studyProgress}
         icon={Clock}
-        badge={{
-          text: totalPlannedMinutes === 0
-            ? 'No Target'
-            : studyProgress >= 100
-            ? 'Target Reached'
-            : `${Math.max(0, totalPlannedMinutes - completedMinutes)}m left`,
-          variant: studyProgress >= 100 ? 'emerald' : 'zinc',
-        }}
+        badge={
+          totalPlannedMinutes > 0
+            ? {
+                text:
+                  studyProgress >= 100
+                    ? 'Goal Done'
+                    : `${Math.max(0, totalPlannedMinutes - completedMinutes)}m left`,
+                variant: studyProgress >= 100 ? 'emerald' : 'zinc',
+              }
+            : undefined
+        }
       />
 
-      {/* 2. Study Streak */}
+      {/* 2. Consistency Streak */}
       <MetricCard
-        label="Current Streak"
-        value={`${streakCount} days`}
-        context={streakCount > 0 ? 'Consistent study pattern' : 'Complete study to build streak'}
+        label="Consistency"
+        value={`${streakCount}d`}
+        context={streakCount > 0 ? 'Daily momentum active' : 'Finish 1 session to begin'}
         icon={Flame}
         badge={{
-          text: streakCount > 0 ? 'Active' : 'Day 0',
+          text: streakCount > 0 ? 'On Streak' : 'Start Today',
           variant: streakCount > 0 ? 'emerald' : 'zinc',
         }}
       />
 
-      {/* 3. Retention */}
+      {/* 3. Exam / Goal Countdown */}
       <MetricCard
-        label="Average Retention"
-        value={retentionPercent > 0 ? `${retentionPercent}%` : '—'}
-        context={retentionPercent > 0 ? 'Calculated from active recall' : 'No recall reviews recorded'}
-        icon={Brain}
-        badge={{
-          text: retentionPercent > 0 ? 'Active' : 'Unrated',
-          variant: retentionPercent > 0 ? 'blue' : 'zinc',
-        }}
+        label="Target Countdown"
+        value={userProfile?.exam_date ? (daysUntilExam > 0 ? `D-${daysUntilExam}` : 'Today') : '—'}
+        context={
+          userProfile?.score_goal
+            ? `Goal: ${userProfile.score_goal}% target`
+            : userProfile?.exam_date
+            ? 'Target date locked'
+            : 'Set target in Settings'
+        }
+        icon={Calendar}
+        badge={
+          userProfile?.exam_date
+            ? {
+                text: new Date(userProfile.exam_date).toLocaleDateString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                }),
+                variant: daysUntilExam > 0 && daysUntilExam <= 21 ? 'amber' : 'zinc',
+              }
+            : undefined
+        }
       />
 
-      {/* 4. Exam D-Day */}
+      {/* 4. Exam Readiness */}
       <MetricCard
-        label="Next Exam"
-        value={userProfile?.exam_date ? (daysUntilExam > 0 ? `D-${daysUntilExam}` : 'Today') : '—'}
-        context={userProfile?.score_goal ? `Target: ${userProfile.score_goal}% Score` : (userProfile?.exam_date ? 'Exam scheduled' : 'No exam date set')}
-        icon={Calendar}
-        badge={{
-          text: userProfile?.exam_date
-            ? new Date(userProfile.exam_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-            : 'Unscheduled',
-          variant: daysUntilExam > 0 && daysUntilExam <= 30 ? 'amber' : 'zinc',
-        }}
+        label="Readiness"
+        value={retentionPercent > 0 ? `${retentionPercent}%` : '—'}
+        context={retentionPercent > 0 ? 'Active recall & coverage' : 'Builds as you complete sessions'}
+        icon={Target}
+        badge={
+          retentionPercent > 0
+            ? {
+                text: retentionPercent >= 80 ? 'Optimal' : retentionPercent >= 60 ? 'On Track' : 'Building',
+                variant: retentionPercent >= 80 ? 'emerald' : 'blue',
+              }
+            : undefined
+        }
       />
     </div>
   );

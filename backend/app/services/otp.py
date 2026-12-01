@@ -63,6 +63,7 @@ def create_otp_challenge(
     purpose: str = "login",
     device_info: dict[str, Any] | None = None,
     settings: AISettings | None = None,
+    commit: bool = True,
 ) -> tuple[OTPChallenge, str]:
     """Create a new OTP challenge, invalidate superseded ones, and return (challenge, plain_otp)."""
     cfg = settings or get_ai_settings()
@@ -108,8 +109,11 @@ def create_otp_challenge(
     )
 
     db.add(challenge)
-    db.commit()
-    db.refresh(challenge)
+    if commit:
+        db.commit()
+        db.refresh(challenge)
+    else:
+        db.flush()
 
     return challenge, plain_otp
 

@@ -18,7 +18,6 @@ from app.ai.contracts import (
     PreparedAIRequest,
     ProviderHealth,
     ProviderId,
-    ProviderMode,
     ProviderOutput,
 )
 from app.ai.errors import AIProviderError
@@ -148,14 +147,9 @@ def complete_onboarding(client: SyncASGITestClient) -> None:
     assert response.status_code == 200
 
 
-def create_test_router(primary: FakeProvider, fallback: FakeProvider) -> AIProviderRouter:
-    settings = AISettings(
-        _env_file=None,
-        ai_provider_mode=ProviderMode.AUTO,
-        ai_primary_provider=primary.provider_id,
-        ai_fallback_provider=fallback.provider_id,
-    )
-    return AIProviderRouter(settings, {primary.provider_id: primary, fallback.provider_id: fallback})
+def create_test_router(primary: FakeProvider, fallback: FakeProvider | None = None) -> AIProviderRouter:
+    settings = AISettings(_env_file=None)
+    return AIProviderRouter(settings, primary)
 
 
 def make_valid_14_day_proposal(
@@ -208,13 +202,12 @@ def test_generate_proposal_returns_structured_plan(
     complete_onboarding(planner_client)
 
     primary = FakeProvider(
-        ProviderId.OMNIROUTE,
+        ProviderId.BIFROST,
         [
             '{"tasks": [{"topic_id": "calc-1", "topic_name": "Limits and Continuity", "subject": "Calculus", "scheduled_date": "2026-10-10", "scheduled_time": "19:00", "duration_minutes": 80, "priority_tag": "Weak Area", "rationale": "Foundational concept"}], "summary": "14-day calculus focus"}'
         ],
     )
-    fallback = FakeProvider(ProviderId.GROQ, [])
-    test_router = create_test_router(primary, fallback)
+    test_router = create_test_router(primary)
     import app.api.planner as planner_module
     planner_client.app.dependency_overrides[planner_module.get_ai_router] = lambda: test_router
 
@@ -337,28 +330,16 @@ def test_generate_proposal_provider_unavailable_returns_503_and_no_plan_persiste
     complete_onboarding(planner_client)
 
     primary = FakeProvider(
-        ProviderId.OMNIROUTE,
+        ProviderId.BIFROST,
         [
             AIProviderError(
-                ProviderId.OMNIROUTE,
+                ProviderId.BIFROST,
                 AIErrorType.NETWORK_ERROR,
-                "OmniRoute endpoint unreachable",
-                fallback_eligible=True,
+                "AI gateway unreachable",
             )
         ],
     )
-    fallback = FakeProvider(
-        ProviderId.GROQ,
-        [
-            AIProviderError(
-                ProviderId.GROQ,
-                AIErrorType.AUTH_ERROR,
-                "Groq 403 FreeTierError",
-                fallback_eligible=False,
-            )
-        ],
-    )
-    test_router = create_test_router(primary, fallback)
+    test_router = create_test_router(primary)
     import app.api.planner as planner_module
     planner_client.app.dependency_overrides[planner_module.get_ai_router] = lambda: test_router
 
@@ -576,13 +557,12 @@ def test_regression_valid_proposal_generated_and_confirmed_successfully(
     complete_onboarding(planner_client)
 
     primary = FakeProvider(
-        ProviderId.OMNIROUTE,
+        ProviderId.BIFROST,
         [
             '{"tasks": [{"topic_id": "math_diff", "topic_name": "Differential Calculus", "subject": "Calculus", "scheduled_date": "2026-10-10", "scheduled_time": "19:00", "duration_minutes": 80, "priority_tag": "Weak Area"}], "summary": "Full 14-day schedule"}'
         ],
     )
-    fallback = FakeProvider(ProviderId.GROQ, [])
-    test_router = create_test_router(primary, fallback)
+    test_router = create_test_router(primary)
     import app.api.planner as planner_module
     planner_client.app.dependency_overrides[planner_module.get_ai_router] = lambda: test_router
 
@@ -686,13 +666,12 @@ def test_regression_no_task_on_october_24_and_exactly_14_dates_28_tasks(
 
     # 3. Fresh generated proposal from /planner/generate-proposal
     primary = FakeProvider(
-        ProviderId.OMNIROUTE,
+        ProviderId.BIFROST,
         [
             '{"tasks": [{"topic_id": "math_diff", "topic_name": "Differential Calculus", "subject": "Calculus", "scheduled_date": "2026-10-10", "scheduled_time": "19:00", "duration_minutes": 80, "priority_tag": "Weak Area"}], "summary": "Full 14-day schedule"}'
         ],
     )
-    fallback = FakeProvider(ProviderId.GROQ, [])
-    test_router = create_test_router(primary, fallback)
+    test_router = create_test_router(primary)
     import app.api.planner as planner_module
     planner_client.app.dependency_overrides[planner_module.get_ai_router] = lambda: test_router
 

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.ai.config import AISettings, get_ai_settings
 from app.ai.contracts import ProviderHealth
 from app.ai.router import AIProviderRouter
+from app.core.database import check_database_connection
 from app.api.auth import router as auth_router
 from app.api.onboarding import router as onboarding_router
 from app.api.ai import router as ai_router
@@ -20,10 +21,9 @@ class HealthResponse(BaseModel):
 
 
 class ProviderHealthResponse(BaseModel):
-    mode: str
-    primary_provider: str
-    fallback_provider: str
-    fallback_enabled: bool
+    provider: str
+    chat_model: str
+    diet_model: str
     providers: tuple[ProviderHealth, ...]
 
 
@@ -91,24 +91,24 @@ def create_app(settings: AISettings | None = None) -> FastAPI:
     async def health_check() -> HealthResponse:
         return HealthResponse(status="ok")
 
+    @application.get("/api/v1/health/db", tags=["system"])
+    async def database_health_check() -> dict[str, Any]:
+        return check_database_connection()
+
     @application.get("/v1/models", tags=["system"])
     @application.get("/api/v1/models", tags=["system"])
     async def list_models() -> dict[str, Any]:
         cfg = settings or get_ai_settings()
         seen = set()
         models = []
-        for model_id, owner in [
-            (cfg.omniroute_model, "omniroute"),
-            (cfg.groq_model, "groq"),
-            (cfg.groq_fallback_model, "groq"),
-        ]:
+        for model_id in (cfg.ai_chat_model, cfg.ai_diet_model):
             if model_id and model_id not in seen:
                 seen.add(model_id)
                 models.append({
                     "id": model_id,
                     "object": "model",
                     "created": 1700000000,
-                    "owned_by": owner,
+                    "owned_by": "bifrost",
                 })
         return {"object": "list", "data": models}
 
@@ -119,13 +119,9 @@ def create_app(settings: AISettings | None = None) -> FastAPI:
         if current_settings.app_env.lower() != "development":
             raise HTTPException(status_code=404, detail="Not found")
         return ProviderHealthResponse(
-            mode=current_settings.ai_provider_mode.value,
-            primary_provider=current_settings.ai_primary_provider.value,
-            fallback_provider=current_settings.ai_fallback_provider.value,
-            fallback_enabled=(
-                current_settings.ai_provider_mode.value == "auto"
-                and current_settings.ai_primary_provider != current_settings.ai_fallback_provider
-            ),
+            provider="bifrost",
+            chat_model=current_settings.ai_chat_model,
+            diet_model=current_settings.ai_diet_model,
             providers=await current_router.provider_health(),
         )
 

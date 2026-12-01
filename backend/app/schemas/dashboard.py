@@ -42,7 +42,7 @@ class StreakOut(BaseModel):
     current_streak: int
     longest_streak: int
     last_study_date: date | None
-    is_active: bool
+    is_active: bool = False
 
 
 class ReadinessOut(BaseModel):

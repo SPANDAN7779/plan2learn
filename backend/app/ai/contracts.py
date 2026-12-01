@@ -6,22 +6,7 @@ from pydantic import BaseModel
 
 
 class ProviderId(str, Enum):
-    OMNIROUTE = "omniroute"
-    GROQ = "groq"
-
-
-class ProviderMode(str, Enum):
-    AUTO = "auto"
-    OMNIROUTE = "omniroute"
-    GROQ = "groq"
-
-
-class ZenProtocol(str, Enum):
-    OPENAI_CHAT_COMPLETIONS = "openai_chat_completions"
-    OPENAI_RESPONSES = "openai_responses"
-    ANTHROPIC_MESSAGES = "anthropic_messages"
-    GOOGLE_GENERATE_CONTENT = "google_generate_content"
-    SYSTEM_ONE = "system_one"
+    BIFROST = "bifrost"
 
 
 class AITaskType(str, Enum):
@@ -63,10 +48,7 @@ class AIRequest:
     task_type: AITaskType
     messages: tuple[AIMessage, ...]
     response_model: type[BaseModel] | None = None
-    provider_preference: ProviderId | None = None
     model_preference: str | None = None
-    latency_preference: Literal["low", "balanced", "quality"] = "balanced"
-    fallback_allowed: bool = True
     max_output_tokens: int = 2048
 
 
@@ -92,7 +74,7 @@ class AIResult:
     provider: ProviderId
     model: str
     latency_ms: int
-    fallback_used: bool
+    fallback_used: bool = False
     input_tokens: int | None = None
     output_tokens: int | None = None
 
@@ -108,7 +90,7 @@ class ProviderHealth:
         "unsupported_capability",
     ]
     model: str | None
-    protocol: ZenProtocol | None
+    protocol: str | None = None
     missing_configuration: tuple[str, ...] = ()
     error_type: AIErrorType | None = None
     capabilities: tuple[str, ...] = (

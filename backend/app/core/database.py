@@ -4,7 +4,8 @@ from collections.abc import Generator
 from typing import Any
 
 from dotenv import load_dotenv
-load_dotenv()
+if not ("pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST")):
+    load_dotenv()
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import registry
@@ -49,7 +50,13 @@ elif TURSO_DATABASE_URL:
             "Please provide a valid Turso authentication token in your environment."
         )
     IS_TURSO = True
-    clean_host = TURSO_DATABASE_URL.replace("libsql://", "").replace("https://", "").rstrip("/")
+    clean_host = (
+        TURSO_DATABASE_URL.replace("libsql://", "")
+        .replace("https://", "")
+        .replace("http://", "")
+        .split("?")[0]
+        .rstrip("/")
+    )
     DATABASE_URL = f"sqlite+libsql://{clean_host}"
     engine = create_engine(
         DATABASE_URL,
@@ -57,6 +64,7 @@ elif TURSO_DATABASE_URL:
             "auth_token": TURSO_AUTH_TOKEN,
         },
         pool_pre_ping=True,
+        pool_recycle=180,
     )
 else:
     IS_TURSO = False

@@ -10,55 +10,39 @@ from app.ai.contracts import (
     AIMessage,
     AIRequest,
     AIResult,
+    AITaskType,
     MessageRole,
     PreparedAIRequest,
     ProviderHealth,
     ProviderId,
-    ProviderMode,
 )
 from app.ai.errors import AIProviderError, AIUnavailableError
-from app.ai.providers import AIProvider, create_providers, GroqProvider
+from app.ai.providers import AIProvider, create_provider
 
 
 logger = logging.getLogger(__name__)
+
+_DIET_TASK_TYPES = frozenset({AITaskType.PROFILE_EXTRACTION, AITaskType.VIDEO_RANKING})
 
 
 class AIProviderRouter:
     def __init__(
         self,
         settings: AISettings,
-        providers: dict[ProviderId, AIProvider] | None = None,
+        provider: AIProvider | dict[ProviderId, AIProvider] | None = None,
     ) -> None:
         self.settings = settings
-        self.providers = providers or create_providers(settings)
+        if isinstance(provider, dict):
+            self.provider = provider.get(ProviderId.BIFROST) or next(iter(provider.values()), None)
+        else:
+            self.provider = provider or create_provider(settings)
 
-    def _provider_order(self, request: AIRequest) -> tuple[ProviderId, ...]:
-        if request.provider_preference is not None:
-            return (request.provider_preference,)
-        if self.settings.ai_provider_mode is not ProviderMode.AUTO:
-            return (ProviderId(self.settings.ai_provider_mode.value),)
-
-        order = [self.settings.ai_primary_provider]
-        if request.fallback_allowed and self.settings.ai_fallback_provider not in order:
-            order.append(self.settings.ai_fallback_provider)
-        return tuple(order)
-
-    def _model_for(self, provider: ProviderId, request: AIRequest) -> str | None:
-        if request.model_preference:
-            return request.model_preference
-
-        by_task = self.settings.ai_task_models.get(request.task_type.value, {})
-        task_model = by_task.get(provider.value)
-        if task_model:
-            return task_model
-
-        if provider == self.settings.ai_primary_provider and self.settings.ai_primary_model and self.settings.ai_primary_model.strip():
-            return self.settings.ai_primary_model.strip()
-        if provider == self.settings.ai_fallback_provider and self.settings.ai_fallback_model and self.settings.ai_fallback_model.strip():
-            return self.settings.ai_fallback_model.strip()
-
-        selected = self.providers.get(provider)
-        return getattr(selected, "configured_model", None)
+    def _model_for(self, request: AIRequest) -> str:
+        if request.model_preference and request.model_preference.strip():
+            return request.model_preference.strip()
+        if request.task_type in _DIET_TASK_TYPES and self.settings.ai_diet_model.strip():
+            return self.settings.ai_diet_model.strip()
+        return self.settings.ai_chat_model.strip()
 
     @staticmethod
     def _prepare(request: AIRequest) -> PreparedAIRequest:
@@ -79,138 +63,119 @@ class AIProviderRouter:
         )
 
     async def generate(self, request: AIRequest) -> AIResult:
-        prepared = self._prepare(request)
-        errors: list[AIProviderError] = []
-        provider_order = self._provider_order(request)
-
-        for index, provider_id in enumerate(provider_order):
-            provider = self.providers.get(provider_id)
-            if provider is None:
-                errors.append(
+        if self.provider is None:
+            raise AIUnavailableError(
+                (
                     AIProviderError(
-                        provider_id,
+                        ProviderId.BIFROST,
                         AIErrorType.NOT_CONFIGURED,
-                        "Provider is not available.",
-                        fallback_eligible=True,
-                    )
+                        "AI provider is not available.",
+                    ),
                 )
-                continue
+            )
 
-            model = self._model_for(provider_id, request)
-            if provider.missing_configuration():
-                errors.append(
+        if self.provider.missing_configuration():
+            raise AIUnavailableError(
+                (
                     AIProviderError(
-                        provider_id,
+                        self.provider.provider_id,
                         AIErrorType.NOT_CONFIGURED,
-                        "Provider is not configured.",
-                        fallback_eligible=True,
-                    )
+                        "AI_BASE_URL or AI_API_KEY is not configured.",
+                    ),
                 )
-                continue
-            if not model:
-                errors.append(
+            )
+
+        model = self._model_for(request)
+        if not model:
+            raise AIUnavailableError(
+                (
                     AIProviderError(
-                        provider_id,
+                        self.provider.provider_id,
                         AIErrorType.MODEL_UNAVAILABLE,
-                        "No model is configured for this provider and task.",
-                        fallback_eligible=True,
+                        "No AI model is configured.",
+                    ),
+                )
+            )
+
+        prepared = self._prepare(request)
+        started = perf_counter()
+
+        try:
+            output = await self.provider.generate(prepared, model)
+            structured = None
+            if request.response_model is not None:
+                raw_text = output.text.strip()
+                if "{" in raw_text and "}" in raw_text:
+                    start_idx = raw_text.find("{")
+                    end_idx = raw_text.rfind("}") + 1
+                    raw_text = raw_text[start_idx:end_idx].strip()
+                elif raw_text.startswith("```"):
+                    lines = raw_text.splitlines()
+                    if lines and lines[0].startswith("```"):
+                        lines = lines[1:]
+                    if lines and lines[-1].strip().startswith("```"):
+                        lines = lines[:-1]
+                    raw_text = "\n".join(lines).strip()
+                try:
+                    structured = request.response_model.model_validate_json(raw_text)
+                except (ValidationError, ValueError) as err:
+                    logger.warning(
+                        "AI response validation error: %s raw_sample=%s",
+                        err,
+                        raw_text[:200],
                     )
-                )
-                continue
+                    raise AIProviderError(
+                        self.provider.provider_id,
+                        AIErrorType.INVALID_RESPONSE,
+                        "AI response did not match the required schema.",
+                    ) from None
 
-            started = perf_counter()
-            try:
-                output = await provider.generate(prepared, model)
-                structured = None
-                if request.response_model is not None:
-                    raw_text = output.text.strip()
-                    if "{" in raw_text and "}" in raw_text:
-                        start_idx = raw_text.find("{")
-                        end_idx = raw_text.rfind("}") + 1
-                        raw_text = raw_text[start_idx:end_idx].strip()
-                    elif raw_text.startswith("```"):
-                        lines = raw_text.splitlines()
-                        if lines and lines[0].startswith("```"):
-                            lines = lines[1:]
-                        if lines and lines[-1].strip().startswith("```"):
-                            lines = lines[:-1]
-                        raw_text = "\n".join(lines).strip()
-                    try:
-                        structured = request.response_model.model_validate_json(raw_text)
-                    except (ValidationError, ValueError) as err:
-                        logger.warning(
-                            "Provider %s response validation error: %s raw_sample=%s",
-                            provider_id.value,
-                            err,
-                            raw_text[:200],
-                        )
-                        raise AIProviderError(
-                            provider_id,
-                            AIErrorType.INVALID_RESPONSE,
-                            "Provider response did not match the required schema.",
-                            retryable=True,
-                            fallback_eligible=True,
-                        ) from None
-
-                latency_ms = round((perf_counter() - started) * 1000)
-                fallback_used = index > 0
-                logger.info(
-                    "AI request succeeded task_type=%s provider=%s model=%s latency_ms=%d fallback_used=%s input_tokens=%s output_tokens=%s",
-                    request.task_type.value,
-                    provider_id.value,
-                    model,
-                    latency_ms,
-                    fallback_used,
-                    output.input_tokens,
-                    output.output_tokens,
-                )
-                return AIResult(
-                    text=output.text,
-                    structured=structured,
-                    provider=provider_id,
-                    model=model,
-                    latency_ms=latency_ms,
-                    fallback_used=fallback_used,
-                    input_tokens=output.input_tokens,
-                    output_tokens=output.output_tokens,
-                )
-            except AIProviderError as error:
-                errors.append(error)
-                logger.warning(
-                    "AI request failed task_type=%s provider=%s model=%s error_type=%s",
-                    request.task_type.value,
-                    provider_id.value,
-                    model,
-                    error.error_type.value,
-                )
-                if not error.fallback_eligible:
-                    break
-            except Exception as unhandled_err:
-                logger.exception(
-                    "Unexpected error calling provider %s: %s",
-                    provider_id.value,
-                    unhandled_err,
-                )
-                errors.append(
+            latency_ms = round((perf_counter() - started) * 1000)
+            logger.info(
+                "AI request succeeded task_type=%s provider=%s model=%s latency_ms=%d input_tokens=%s output_tokens=%s",
+                request.task_type.value,
+                self.provider.provider_id.value,
+                model,
+                latency_ms,
+                output.input_tokens,
+                output.output_tokens,
+            )
+            return AIResult(
+                text=output.text,
+                structured=structured,
+                provider=self.provider.provider_id,
+                model=model,
+                latency_ms=latency_ms,
+                fallback_used=False,
+                input_tokens=output.input_tokens,
+                output_tokens=output.output_tokens,
+            )
+        except AIProviderError as error:
+            logger.warning(
+                "AI request failed task_type=%s provider=%s model=%s error_type=%s",
+                request.task_type.value,
+                self.provider.provider_id.value,
+                model,
+                error.error_type.value,
+            )
+            raise AIUnavailableError((error,)) from error
+        except Exception as unhandled_err:
+            logger.exception(
+                "Unexpected error calling AI provider %s: %s",
+                self.provider.provider_id.value,
+                unhandled_err,
+            )
+            raise AIUnavailableError(
+                (
                     AIProviderError(
-                        provider_id,
+                        self.provider.provider_id,
                         AIErrorType.PROVIDER_ERROR,
-                        f"Unexpected error from provider: {type(unhandled_err).__name__}",
-                        retryable=True,
-                        fallback_eligible=True,
-                    )
+                        f"Unexpected error from AI provider: {type(unhandled_err).__name__}",
+                    ),
                 )
-
-        raise AIUnavailableError(tuple(errors))
+            ) from unhandled_err
 
     async def provider_health(self) -> tuple[ProviderHealth, ...]:
-        health: list[ProviderHealth] = []
-        for provider_id, provider in self.providers.items():
-            if provider_id is self.settings.ai_primary_provider:
-                model = self.settings.ai_primary_model or getattr(provider, "configured_model", None)
-            elif provider_id is self.settings.ai_fallback_provider:
-                model = self.settings.ai_fallback_model or getattr(provider, "configured_model", None)
-            else:
-                model = getattr(provider, "configured_model", None)
-            health.append(await provider.health_check(model))
-        return tuple(health)
+        if self.provider is None:
+            return ()
+        return (await self.provider.health_check(self.settings.ai_chat_model),)

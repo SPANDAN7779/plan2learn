@@ -34,16 +34,16 @@ export default function MasteryRow({
       </div>
 
       {/* Thin Progress Indicator */}
-      <div className="w-full bg-slate-200/80 dark:bg-zinc-800/80 rounded-full h-1.5 overflow-hidden">
+      <div className="w-full bg-white/[0.06] light:bg-slate-200/80 rounded-full h-1.5 overflow-hidden">
         <motion.div
           initial={{ width: 0 }}
           animate={{ width: `${percentage}%` }}
           transition={{
-            duration: 0.85,
-            delay: delay + 0.1,
+            duration: 0.75,
+            delay: delay + 0.08,
             ease: [0.22, 1, 0.36, 1],
           }}
-          className="bg-indigo-600 dark:bg-zinc-200 h-full rounded-full"
+          className="bg-indigo-400 light:bg-indigo-600 h-full rounded-full"
         />
       </div>
     </div>

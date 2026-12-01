@@ -181,8 +181,9 @@ export default function LoginPage() {
               {/* Google Sign-in */}
               <div className="mb-5 sm:mb-6">
                 <GoogleSignInButton
-                  onSuccess={() => {
-                    refresh();
+                  mode="signin"
+                  onSuccess={(authedUser) => {
+                    setUser(authedUser);
                   }}
                   onError={(message) => setError(message)}
                 />

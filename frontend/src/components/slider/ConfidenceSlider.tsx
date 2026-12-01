@@ -98,25 +98,25 @@ export default function ConfidenceSlider({
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={springs.gentle}
-        className="w-full max-w-[460px] bg-zinc-950/95 border border-white/[0.1] rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4"
+        className="w-full max-w-[460px] bg-zinc-950/95 light:bg-white border border-white/[0.1] light:border-slate-200 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-4"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2">
-              <Brain className="w-4 h-4 text-zinc-400" />
-              <h3 className="text-base font-semibold text-zinc-100">
+              <Brain className="w-4 h-4 text-indigo-400 light:text-indigo-600" />
+              <h3 className="text-base font-semibold text-zinc-100 light:text-slate-900">
                 Log Recall Confidence
               </h3>
             </div>
-            <p className="text-xs text-zinc-400 truncate max-w-[320px]">
+            <p className="text-xs text-zinc-400 light:text-slate-500 truncate max-w-[320px]">
               {topicName}
             </p>
           </div>
 
           <button
             onClick={onClose}
-            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 transition-colors"
+            className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900 light:text-slate-400 light:hover:text-slate-700 light:hover:bg-slate-100 transition-colors cursor-pointer"
             aria-label="Close modal"
           >
             <X className="w-4 h-4" />
@@ -124,26 +124,26 @@ export default function ConfidenceSlider({
         </div>
 
         {/* Selected Tier Card */}
-        <div className="p-4 rounded-xl bg-zinc-900/40 border border-white/[0.08] flex items-center justify-between transition-all duration-200">
+        <div className="p-4 rounded-xl bg-zinc-900/40 light:bg-slate-50 border border-white/[0.08] light:border-slate-200 flex items-center justify-between transition-all duration-200">
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-200 border border-white/[0.06]">
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-zinc-800 light:bg-white text-zinc-200 light:text-slate-700 border border-white/[0.06] light:border-slate-200">
                 Level {activeTier.level}
               </span>
               <span className={`text-sm font-semibold ${activeTier.color}`}>
                 {activeTier.title}
               </span>
             </div>
-            <p className="text-xs text-zinc-400 mt-1.5 max-w-[240px]">
+            <p className="text-xs text-zinc-400 light:text-slate-500 mt-1.5 max-w-[240px]">
               {activeTier.description}
             </p>
           </div>
 
-          <div className="text-right pl-3 border-l border-white/[0.06]">
-            <div className="text-[10px] uppercase font-mono tracking-wider text-zinc-400">
+          <div className="text-right pl-3 border-l border-white/[0.06] light:border-slate-200">
+            <div className="text-[10px] uppercase font-mono tracking-wider text-zinc-400 light:text-slate-500">
               Next Recall
             </div>
-            <div className="text-sm font-semibold text-zinc-100 mt-0.5">
+            <div className="text-sm font-semibold text-zinc-100 light:text-slate-900 mt-0.5">
               +{activeTier.interval}
             </div>
           </div>
@@ -151,20 +151,20 @@ export default function ConfidenceSlider({
 
         {/* Spring Draggable Track Control */}
         <div className="space-y-3 pt-1">
-          <div className="flex items-center justify-between text-xs text-zinc-400">
+          <div className="flex items-center justify-between text-xs text-zinc-400 light:text-slate-500">
             <span>Recall Retention Scale</span>
-            <span className="font-mono text-zinc-300">Level {rating} of 5</span>
+            <span className="font-mono text-zinc-300 light:text-slate-700">Level {rating} of 5</span>
           </div>
 
           {/* Interactive Notch Track */}
           <div
             ref={trackRef}
             onClick={handleTrackClick}
-            className="relative h-9 w-full bg-zinc-900/80 rounded-xl border border-white/[0.08] flex items-center px-4 cursor-pointer select-none"
+            className="relative h-9 w-full bg-zinc-900/80 light:bg-slate-100 rounded-xl border border-white/[0.08] light:border-slate-200 flex items-center px-4 cursor-pointer select-none"
           >
             {/* Filled background track */}
             <div
-              className="absolute left-1 top-1 bottom-1 bg-zinc-800/80 rounded-lg transition-all duration-200 pointer-events-none"
+              className="absolute left-1 top-1 bottom-1 bg-zinc-800/80 light:bg-indigo-100 rounded-lg transition-all duration-200 pointer-events-none"
               style={{
                 width: `calc(${((rating - 1) / 4) * 100}% - 2px)`,
               }}
@@ -180,10 +180,10 @@ export default function ConfidenceSlider({
                     e.stopPropagation();
                     setRating(tier.level);
                   }}
-                  className={`w-7 h-7 rounded-lg text-xs font-mono font-medium flex items-center justify-center transition-all duration-150 ${
+                  className={`w-7 h-7 rounded-lg text-xs font-mono font-medium flex items-center justify-center transition-all duration-150 cursor-pointer ${
                     rating === tier.level
-                      ? 'bg-zinc-100 text-zinc-950 font-bold shadow-md scale-110'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-zinc-100 text-zinc-950 light:bg-indigo-600 light:text-white font-bold shadow-md scale-110'
+                      : 'text-zinc-400 hover:text-zinc-200 light:text-slate-500 light:hover:text-slate-900'
                   }`}
                 >
                   {tier.level}
@@ -193,7 +193,7 @@ export default function ConfidenceSlider({
           </div>
 
           {/* Notch Labels */}
-          <div className="flex justify-between px-1 text-[10px] font-mono text-zinc-400">
+          <div className="flex justify-between px-1 text-[10px] font-mono text-zinc-400 light:text-slate-500">
             <span>1 · Immediate</span>
             <span>3 · Moderate</span>
             <span>5 · Mastered</span>
@@ -204,7 +204,7 @@ export default function ConfidenceSlider({
         <div className="flex items-center gap-2.5 pt-2">
           <button
             onClick={onClose}
-            className="flex-1 py-2.5 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium border border-white/[0.08] transition-colors"
+            className="flex-1 py-2.5 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 light:bg-slate-100 light:hover:bg-slate-200 text-zinc-300 light:text-slate-700 text-xs font-medium border border-white/[0.08] light:border-slate-200 transition-colors cursor-pointer"
           >
             Cancel
           </button>
@@ -215,7 +215,7 @@ export default function ConfidenceSlider({
               onSubmit(rating);
               onClose();
             }}
-            className="flex-1 py-2.5 px-4 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+            className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-sm cursor-pointer"
           >
             <Check className="w-3.5 h-3.5 stroke-[2.5]" />
             <span>Confirm & Update</span>

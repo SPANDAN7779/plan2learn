@@ -165,6 +165,7 @@ async def signup(
         purpose="signup",
         device_info=device_info,
         settings=settings,
+        commit=False,
     )
 
     try:
@@ -184,6 +185,7 @@ async def signup(
 
     db.commit()
     db.refresh(user)
+    db.refresh(challenge)
 
     expires_in_seconds = settings.otp_expire_minutes * 60
     cooldown_seconds = settings.otp_resend_cooldown_seconds
@@ -240,6 +242,7 @@ async def login(
         purpose="login",
         device_info=device_info,
         settings=settings,
+        commit=False,
     )
 
     try:
@@ -250,11 +253,15 @@ async def login(
             settings=settings,
         )
     except EmailDeliveryError as exc:
+        db.rollback()
         logger.error("Failed to send login OTP email to %s: %s", user.email, exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Unable to send verification email: {exc.message}",
         )
+
+    db.commit()
+    db.refresh(challenge)
 
     expires_in_seconds = settings.otp_expire_minutes * 60
     cooldown_seconds = settings.otp_resend_cooldown_seconds
@@ -412,6 +419,7 @@ async def forgot_password(
         purpose="password_reset",
         device_info=device_info,
         settings=settings,
+        commit=False,
     )
 
     try:
@@ -428,6 +436,9 @@ async def forgot_password(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Unable to send password reset email: {exc.message}",
         )
+
+    db.commit()
+    db.refresh(challenge)
 
     masked = mask_email(user.email)
     return PasswordResetResponse(
@@ -591,7 +602,7 @@ async def verify_google_credential(credential: str, expected_client_id: str | No
 
 @router.get("/google/config")
 def google_auth_config(settings: AISettings = Depends(get_ai_settings)) -> dict[str, str | None]:
-    return {"client_id": settings.google_drive_client_id}
+    return {"client_id": settings.get_effective_google_client_id()}
 
 
 @router.post("/google", response_model=AuthResponse)
@@ -604,7 +615,7 @@ async def google_auth(
 ) -> AuthResponse:
     google_user = await verify_google_credential(
         payload.credential,
-        expected_client_id=settings.google_drive_client_id,
+        expected_client_id=settings.get_effective_google_client_id(),
     )
     email = google_user["email"]
     name = google_user["name"]
@@ -624,22 +635,32 @@ async def google_auth(
             is_onboarded=False,
         )
         db.add(user)
-        db.flush()
+        try:
+            db.flush()
 
-        default_profile = StudentProfile(
-            user_id=user.id,
-            education_level="High School",
-            board_curriculum="General",
-            grade_class="Grade 12",
-            target_subjects=["Physics", "Mathematics", "Chemistry"],
-            weak_topics=[],
-            strong_topics=[],
-            daily_time_minutes=180,
-            score_goal=85,
-        )
-        db.add(default_profile)
-        db.commit()
-        db.refresh(user)
+            default_profile = StudentProfile(
+                user_id=user.id,
+                education_level="High School",
+                board_curriculum="General",
+                grade_class="Grade 12",
+                target_subjects=["Physics", "Mathematics", "Chemistry"],
+                weak_topics=[],
+                strong_topics=[],
+                daily_time_minutes=180,
+                score_goal=85,
+            )
+            db.add(default_profile)
+            db.commit()
+            db.refresh(user)
+        except IntegrityError:
+            db.rollback()
+            is_new_user = False
+            user = db.query(User).filter(User.email == email).first()
+            if not user:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Unable to load Google account after creation.",
+                )
     else:
         if not user.is_active:
             user.is_active = True
@@ -766,6 +787,13 @@ def get_user_devices(
         .all()
     )
 
+    def _to_iso(value: Any) -> str:
+        if value is None:
+            return now.isoformat()
+        if isinstance(value, str):
+            return value
+        return value.isoformat()
+
     out = []
     for s in sessions:
         out.append(
@@ -775,8 +803,8 @@ def get_user_devices(
                 device_name=s.device_name,
                 device_type=s.device_type,
                 is_current=(s.id == current_sid),
-                last_active_at=s.last_active_at.isoformat(),
-                created_at=s.created_at.isoformat(),
+                last_active_at=_to_iso(s.last_active_at),
+                created_at=_to_iso(s.created_at),
             )
         )
     return DevicesResponse(success=True, max_devices=MAX_ACTIVE_DEVICES, devices=out)

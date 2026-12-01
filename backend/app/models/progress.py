@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -36,6 +36,12 @@ class Streak(Base):
     current_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     longest_streak: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_study_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    @property
+    def is_active(self) -> bool:
+        if self.current_streak <= 0 or self.last_study_date is None:
+            return False
+        return (date.today() - self.last_study_date) <= timedelta(days=1)
 
 
 class ReadinessScore(Base):

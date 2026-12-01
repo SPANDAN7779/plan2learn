@@ -194,11 +194,7 @@ async def generate_plan_proposal(
             AIMessage(MessageRole.USER, "Generate my study plan proposal."),
         ),
         response_model=PlanGenerationResponse,
-        fallback_allowed=True,
-        # A full 14-day proposal is a large JSON payload, and the Groq gpt-oss
-        # reasoning models can exhaust the 2048 token default with reasoning
-        # alone before emitting any content (-> empty text -> INVALID_RESPONSE
-        # on every provider). Give plan generation room.
+        # A full 14-day proposal is a large JSON payload, so give plan generation room.
         max_output_tokens=12000,
     )
 

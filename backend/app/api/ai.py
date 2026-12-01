@@ -1205,7 +1205,6 @@ async def chat_with_ai(
         task_type=task_type,
         messages=final_messages,
         response_model=response_model,
-        fallback_allowed=True,
     )
 
     try:
@@ -1219,7 +1218,6 @@ async def chat_with_ai(
                     task_type=AITaskType.CHAT,
                     messages=final_messages,
                     response_model=None,
-                    fallback_allowed=True,
                 )
                 result = await ai_router.generate(chat_request)
             except Exception as fallback_exc:
@@ -2122,7 +2120,6 @@ async def _run_study_tool(
         task_type=AITaskType.CHAT,
         messages=messages,
         response_model=None,
-        fallback_allowed=True,
     )
 
     try:

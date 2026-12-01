@@ -60,8 +60,8 @@ def test_ai_conversation_and_messages(db_session):
         conversation=conversation,
         role="assistant",
         content="Hello Student",
-        provider_used="omniroute",
-        model_used="auto/smart",
+        provider_used="bifrost",
+        model_used="groq/openai/gpt-oss-120b",
     )
     db_session.add_all([conversation, msg1, msg2])
     db_session.commit()
@@ -69,7 +69,7 @@ def test_ai_conversation_and_messages(db_session):
     saved_conv = db_session.query(AIConversation).filter_by(user_id=user.id).first()
     assert saved_conv is not None
     assert len(saved_conv.messages) == 2
-    assert saved_conv.messages[1].provider_used == "omniroute"
+    assert saved_conv.messages[1].provider_used == "bifrost"
 
 
 def test_study_plan_versioning(db_session):

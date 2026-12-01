@@ -28,7 +28,7 @@ class AIProvider(Protocol):
 
 
 class HttpAIProvider:
-    """Base HTTP provider for OpenAI-compatible APIs (OmniRoute, Groq)."""
+    """OpenAI-compatible HTTP provider for Bifrost AI Gateway."""
 
     def __init__(
         self,
@@ -49,24 +49,20 @@ class HttpAIProvider:
 
     def missing_configuration(self) -> tuple[str, ...]:
         required = [
-            ("base_url", self.base_url),
-            ("api_key", self.api_key),
+            ("ai_base_url", self.base_url),
+            ("ai_api_key", self.api_key),
         ]
-        missing = [name for name, value in required if not value]
-        return tuple(missing)
+        return tuple(name for name, value in required if not value)
 
     def get_capabilities(self) -> tuple[str, ...]:
         return ("text_generation", "runtime_schema_validation", "health_check")
-
-    def _supports_text_generation(self) -> bool:
-        return "text_generation" in self.get_capabilities()
 
     def _url(self, path: str) -> str:
         if self.base_url is None:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.NOT_CONFIGURED,
-                "Provider base URL is not configured.",
+                "AI_BASE_URL is not configured.",
             )
         suffix = path.lstrip("/")
         base = self.base_url
@@ -79,15 +75,12 @@ class HttpAIProvider:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.NOT_CONFIGURED,
-                "Provider API key is not configured.",
+                "AI_API_KEY is not configured.",
             )
         return {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
-
-    def _endpoint(self) -> str:
-        return "/v1/chat/completions"
 
     def _payload(self, request: PreparedAIRequest, model: str) -> dict[str, object]:
         systems = [
@@ -150,7 +143,7 @@ class HttpAIProvider:
             AIErrorType.INVALID_RESPONSE,
             "Provider response did not contain generated text.",
             retryable=True,
-            fallback_eligible=True,
+            fallback_eligible=False,
         )
 
     @staticmethod
@@ -159,44 +152,43 @@ class HttpAIProvider:
             return AIProviderError(
                 provider_id,
                 AIErrorType.AUTH_ERROR,
-                "Provider authentication failed.",
+                "AI gateway authentication failed.",
                 status_code=status_code,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
         if status_code in (408, 504):
             return AIProviderError(
                 provider_id,
                 AIErrorType.TIMEOUT,
-                "Provider request timed out.",
+                "AI gateway request timed out.",
                 status_code=status_code,
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
         if status_code == 429:
             return AIProviderError(
                 provider_id,
                 AIErrorType.RATE_LIMIT,
-                "Provider rate limit was reached.",
+                "AI gateway rate limit was reached.",
                 status_code=status_code,
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
-        if status_code == 404:
+        if status_code in (404, 405):
             return AIProviderError(
                 provider_id,
                 AIErrorType.MODEL_UNAVAILABLE,
-                "Provider endpoint or model is unavailable.",
+                "AI gateway endpoint or model is unavailable.",
                 status_code=status_code,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
-        retryable = status_code >= 500
         return AIProviderError(
             provider_id,
             AIErrorType.PROVIDER_ERROR,
-            "Provider request failed.",
+            "AI gateway request failed.",
             status_code=status_code,
-            retryable=retryable,
-            fallback_eligible=True,
+            retryable=status_code >= 500,
+            fallback_eligible=False,
         )
 
     async def generate(self, request: PreparedAIRequest, model: str) -> ProviderOutput:
@@ -204,9 +196,10 @@ class HttpAIProvider:
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 transport=self.transport,
+                follow_redirects=True,
             ) as client:
                 response = await client.post(
-                    self._url(self._endpoint()),
+                    self._url("/v1/chat/completions"),
                     headers=self._headers(),
                     json=self._payload(request, model),
                 )
@@ -214,17 +207,17 @@ class HttpAIProvider:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.TIMEOUT,
-                "Provider request timed out.",
+                "AI gateway request timed out.",
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             ) from error
         except httpx.RequestError as error:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.NETWORK_ERROR,
-                "Provider could not be reached.",
+                "AI gateway could not be reached.",
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             ) from error
 
         if response.is_error:
@@ -236,17 +229,17 @@ class HttpAIProvider:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.INVALID_RESPONSE,
-                "Provider returned invalid JSON.",
+                "AI gateway returned invalid JSON.",
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             ) from error
         if not isinstance(data, Mapping):
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.INVALID_RESPONSE,
-                "Provider returned an invalid response shape.",
+                "AI gateway returned an invalid response shape.",
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
 
         text = self._extract_text(data)
@@ -254,9 +247,9 @@ class HttpAIProvider:
             raise AIProviderError(
                 self.provider_id,
                 AIErrorType.INVALID_RESPONSE,
-                "Provider returned empty generated text.",
+                "AI gateway returned empty generated text.",
                 retryable=True,
-                fallback_eligible=True,
+                fallback_eligible=False,
             )
         input_tokens, output_tokens = self._usage(data)
         return ProviderOutput(text, input_tokens, output_tokens)
@@ -264,24 +257,15 @@ class HttpAIProvider:
     async def health_check(self, model: str | None) -> ProviderHealth:
         missing = self.missing_configuration()
         selected_model = model or self.configured_model
-        if selected_model is None:
+        if not selected_model:
             missing = (*missing, "model")
         if missing:
             return ProviderHealth(
                 provider=self.provider_id,
                 status="not_configured",
                 model=selected_model,
-                protocol=None,
+                protocol="openai_chat_completions",
                 missing_configuration=missing,
-                capabilities=self.get_capabilities(),
-            )
-        if not self._supports_text_generation():
-            return ProviderHealth(
-                self.provider_id,
-                "unsupported_capability",
-                selected_model,
-                None,
-                error_type=AIErrorType.UNSUPPORTED_CAPABILITY,
                 capabilities=self.get_capabilities(),
             )
 
@@ -289,6 +273,7 @@ class HttpAIProvider:
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 transport=self.transport,
+                follow_redirects=True,
             ) as client:
                 response = await client.get(
                     self._url("/v1/models"),
@@ -298,16 +283,16 @@ class HttpAIProvider:
             return ProviderHealth(
                 self.provider_id,
                 "unavailable",
-                model or self.configured_model,
-                None,
+                selected_model,
+                "openai_chat_completions",
                 error_type=AIErrorType.TIMEOUT,
             )
         except httpx.RequestError:
             return ProviderHealth(
                 self.provider_id,
                 "unavailable",
-                model or self.configured_model,
-                None,
+                selected_model,
+                "openai_chat_completions",
                 error_type=AIErrorType.NETWORK_ERROR,
             )
 
@@ -316,8 +301,8 @@ class HttpAIProvider:
             return ProviderHealth(
                 self.provider_id,
                 "unavailable",
-                model or self.configured_model,
-                None,
+                selected_model,
+                "openai_chat_completions",
                 error_type=error.error_type,
             )
 
@@ -327,85 +312,41 @@ class HttpAIProvider:
             return ProviderHealth(
                 self.provider_id,
                 "unavailable",
-                model or self.configured_model,
-                None,
+                selected_model,
+                "openai_chat_completions",
                 error_type=AIErrorType.INVALID_RESPONSE,
             )
 
-        models = data.get("data") if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping) or not isinstance(data.get("data"), list):
+            return ProviderHealth(
+                self.provider_id,
+                "unavailable",
+                selected_model,
+                "openai_chat_completions",
+                error_type=AIErrorType.INVALID_RESPONSE,
+            )
+
         ids = {
             item.get("id")
-            for item in models
+            for item in data["data"]
             if isinstance(item, Mapping) and isinstance(item.get("id"), str)
-        } if isinstance(models, list) else set()
-        model_available = selected_model in ids if ids else None
+        }
+        model_available = selected_model in ids if ids else True
         status = "model_unavailable" if model_available is False else "healthy"
         return ProviderHealth(
             self.provider_id,
             status,
             selected_model,
-            None,
+            "openai_chat_completions",
             error_type=AIErrorType.MODEL_UNAVAILABLE if model_available is False else None,
         )
 
 
-class GroqProvider(HttpAIProvider):
-    """Groq provider using OpenAI-compatible API.
-
-    Free tier limits (as of 2024):
-    - 30 requests per minute (RPM)
-    - 6,000 tokens per minute (TPM)
-    - 14,400 requests per day
-    - Models: openai/gpt-oss-20b, openai/gpt-oss-120b (free tier)
-
-    This provider handles rate limiting gracefully without automatic retries
-    that could exhaust the free quota.
-    """
-
-    def __init__(
-        self,
-        base_url: str | None,
-        api_key: str | None,
-        configured_model: str | None,
-        fallback_model: str | None,
-        timeout_seconds: float,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-    ) -> None:
-        super().__init__(
-            ProviderId.GROQ,
-            base_url,
-            api_key,
-            configured_model,
-            timeout_seconds,
-            transport=transport,
-        )
-        self.fallback_model = fallback_model
-
-    def get_fallback_model(self) -> str | None:
-        """Return the fallback model for quota-exhaustion scenarios.
-
-        Note: This is informational only. The router does NOT automatically
-        switch to the fallback model on 429 errors to avoid consuming
-        additional quota. The caller must explicitly request the fallback model.
-        """
-        return self.fallback_model
-
-
-def create_providers(settings: AISettings) -> dict[ProviderId, HttpAIProvider]:
-    return {
-        ProviderId.OMNIROUTE: HttpAIProvider(
-            ProviderId.OMNIROUTE,
-            settings.omniroute_base_url,
-            settings.omniroute_api_key,
-            settings.omniroute_model,
-            settings.omniroute_timeout_seconds,
-        ),
-        ProviderId.GROQ: GroqProvider(
-            settings.groq_base_url,
-            settings.groq_api_key,
-            settings.groq_model,
-            settings.groq_fallback_model,
-            settings.groq_timeout_seconds,
-        ),
-    }
+def create_provider(settings: AISettings) -> HttpAIProvider:
+    return HttpAIProvider(
+        ProviderId.BIFROST,
+        settings.ai_base_url,
+        settings.ai_api_key,
+        settings.ai_chat_model,
+        settings.ai_timeout_seconds,
+    )
